@@ -227,6 +227,22 @@ class RaftNode:
             "match_index": dict(self._match_index) if self.state == LEADER else {},
         }
 
+    def can_serve_read(self) -> bool:
+        """Lease-based linearizable read check.
+
+        True only on a leader that has heard from a majority recently
+        enough that no other leader can have been elected in the meantime
+        (followers cannot time out before the minimum election timeout,
+        and the leader lease uses the maximum). Single-node clusters can
+        always serve reads. Callers should still only read state applied
+        up to ``commit_index``.
+        """
+        if self.state != LEADER:
+            return False
+        if not self.peers:
+            return True
+        return not self._lease_expired(self.clock())
+
     def transfer_leadership(self, target: str) -> None:
         """Hand leadership to ``target``, a peer that is caught up with the log.
 
