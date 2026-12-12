@@ -39,10 +39,25 @@ def parse_peers(spec: str) -> Dict[str, Tuple[str, int]]:
             raise ValueError(f"peer entry {item!r} has an empty id")
         if node_id in peers:
             raise ValueError(f"duplicate peer id: {node_id!r}")
-        if ":" not in address:
+        address = address.strip()
+        if address.startswith("["):
+            # Bracketed IPv6 literal, e.g. n2=[::1]:5002. A bare IPv6
+            # address is ambiguous with the port separator, so require
+            # brackets instead of guessing.
+            closing = address.find("]")
+            if closing == -1 or not address[closing + 1:].startswith(":"):
+                raise ValueError(
+                    f"peer {node_id!r} address {address!r} is not [host]:port")
+            host = address[1:closing]
+            port_text = address[closing + 2:]
+        elif ":" not in address:
             raise ValueError(f"peer {node_id!r} address {address!r} has no port")
-        host, port_text = address.rsplit(":", 1)
-        host = host.strip()
+        else:
+            host, port_text = address.rsplit(":", 1)
+            host = host.strip()
+            if ":" in host:
+                raise ValueError(
+                    f"peer {node_id!r} IPv6 address must use [host]:port form")
         if not host:
             raise ValueError(f"peer {node_id!r} has an empty host")
         try:

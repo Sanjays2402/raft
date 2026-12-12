@@ -38,3 +38,13 @@ class TestApplyCommand(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestParsePeersIpv6(unittest.TestCase):
+    def test_bracketed_ipv6(self):
+        self.assertEqual(parse_peers("n2=[::1]:5002"),
+                         {"n2": ("::1", 5002)})
+
+    def test_bare_ipv6_rejected_with_hint(self):
+        with self.assertRaises(ValueError):
+            parse_peers("n2=::1:5002")
