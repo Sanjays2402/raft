@@ -466,11 +466,27 @@ class RaftNode:
             prev_index > self.log.last_index()
             or self.log.term_at(prev_index) != msg["prev_log_term"]
         ):
+            if prev_index > self.log.last_index():
+                # Our log is shorter: leader should retry right after it.
+                conflict_index = self.log.last_index() + 1
+                conflict_term = 0
+            else:
+                # Term mismatch: point at the first entry of our
+                # conflicting term so the leader can skip the whole term.
+                conflict_term = self.log.term_at(prev_index)
+                conflict_index = prev_index
+                while (
+                    conflict_index > 1
+                    and self.log.term_at(conflict_index - 1) == conflict_term
+                ):
+                    conflict_index -= 1
             return append_entries_response(
                 sender=self.id,
                 term=self.current_term,
                 success=False,
                 last_log_index=self.log.last_index(),
+                conflict_index=conflict_index,
+                conflict_term=conflict_term,
             )
 
         # Merge entries: delete conflicts, append anything new.
@@ -543,7 +559,23 @@ class RaftNode:
             self._advance_commit_index()
             self._maybe_send_timeout_now()
         else:
-            # Back off one entry and retry; converges because the follower
-            # eventually accepts an empty heartbeat prefix.
-            self._next_index[peer] = max(1, self._next_index.get(peer, 1) - 1)
+            # Use the follower's conflict hint to jump next_index straight
+            # to the likely match point. If we have entries of the
+            # conflicting term, retry just after our last such entry;
+            # otherwise retry at the follower's conflict index. Fall back
+            # to backing off one entry for peers that send no hint.
+            conflict_index = msg.get("conflict_index") or 0
+            conflict_term = msg.get("conflict_term") or 0
+            if conflict_term:
+                last_of_term = 0
+                for index in range(self.log.last_index(), 0, -1):
+                    if self.log.term_at(index) == conflict_term:
+                        last_of_term = index
+                        break
+                next_index = last_of_term + 1 if last_of_term else conflict_index
+            elif conflict_index:
+                next_index = conflict_index
+            else:
+                next_index = self._next_index.get(peer, 1) - 1
+            self._next_index[peer] = max(1, min(next_index, self.log.last_index() + 1))
             self._replicate_to(peer)

@@ -61,14 +61,26 @@ def append_entries(
 
 
 def append_entries_response(
-    sender: str, term: int, success: bool, last_log_index: int
+    sender: str,
+    term: int,
+    success: bool,
+    last_log_index: int,
+    conflict_index: int = 0,
+    conflict_term: int = 0,
 ) -> Dict[str, Any]:
+    # conflict_index/conflict_term implement the fast-backoff optimization
+    # from section 5.3 of the Raft paper: on a consistency-check failure
+    # the follower tells the leader where its log actually ends or where
+    # the conflicting term starts, so the leader can jump next_index there
+    # in one round trip instead of backing off one entry at a time.
     return {
         "type": "append_entries_response",
         "from": sender,
         "term": term,
         "success": success,
         "last_log_index": last_log_index,
+        "conflict_index": conflict_index,
+        "conflict_term": conflict_term,
     }
 
 
