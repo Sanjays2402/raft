@@ -140,8 +140,11 @@ class TcpTransport(Transport):
         self.peers = dict(peers)
         self._handler: Optional[Handler] = None
         self._outbound: Dict[str, _Conn] = {}
+        self._inbound: Set[_Conn] = set()
         self._lock = threading.Lock()
         self._started = False
+        self._closed = False
+        self._server: Optional[socket.socket] = None
 
     def start(self, handler: Handler) -> None:
         self._handler = handler
@@ -158,9 +161,32 @@ class TcpTransport(Transport):
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((self.host, self.port))
         server.listen(16)
-        while True:
-            sock, _ = server.accept()
-            self._spawn_reader(_Conn(sock))
+        self._server = server
+        while not self._closed:
+            try:
+                sock, _ = server.accept()
+            except OSError:
+                return  # listener closed by close()
+            conn = _Conn(sock)
+            with self._lock:
+                self._inbound.add(conn)
+            self._spawn_reader(conn)
+
+    def close(self) -> None:
+        """Stop listening and close every connection. Idempotent."""
+        self._closed = True
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+            self._server = None
+        with self._lock:
+            conns = list(self._outbound.values()) + list(self._inbound)
+            self._outbound.clear()
+            self._inbound.clear()
+        for conn in conns:
+            conn.close()
 
     def _spawn_reader(self, conn: _Conn) -> None:
         thread = threading.Thread(
@@ -181,6 +207,8 @@ class TcpTransport(Transport):
         except OSError:
             return
         finally:
+            with self._lock:
+                self._inbound.discard(conn)
             conn.close()
 
     # -- outbound -----------------------------------------------------
@@ -192,6 +220,10 @@ class TcpTransport(Transport):
             return conn
         host, port = self.peers[target_id]
         sock = socket.create_connection((host, port), timeout=2.0)
+        # create_connection leaves the 2s timeout on the socket; a Raft
+        # connection is long-lived and mostly idle between heartbeats, so
+        # restore blocking mode or the reader dies after 2 idle seconds.
+        sock.settimeout(None)
         conn = _Conn(sock)
         with self._lock:
             existing = self._outbound.get(target_id)
@@ -209,7 +241,7 @@ class TcpTransport(Transport):
             conn.close()
 
     def send(self, target_id: str, message: Dict[str, Any]) -> None:
-        if target_id not in self.peers or target_id == self.node_id:
+        if self._closed or target_id not in self.peers or target_id == self.node_id:
             return
         try:
             conn = self._get_conn(target_id)
