@@ -28,6 +28,7 @@ Clone the repo, then start three nodes (one terminal each):
 
 ```bash
 git clone https://github.com/Sanjays2402/raft.git && cd raft
+pip install .   # optional; the package has no runtime dependencies
 python -m raft.server --id n1 --port 5001 --peers n2=127.0.0.1:5002,n3=127.0.0.1:5003
 python -m raft.server --id n2 --port 5002 --peers n1=127.0.0.1:5001,n3=127.0.0.1:5003
 python -m raft.server --id n3 --port 5003 --peers n1=127.0.0.1:5001,n2=127.0.0.1:5002
