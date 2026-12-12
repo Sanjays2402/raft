@@ -15,7 +15,7 @@ from .node import (
     RaftNode,
     TransferInProgressError,
 )
-from .storage import FileStorage, MemoryStorage, Storage
+from .storage import FileStorage, MemoryStorage, Storage, StorageError
 from .transport import LocalTransport, TcpTransport, Transport
 
 __all__ = [
@@ -29,6 +29,7 @@ __all__ = [
     "Log",
     "LogEntry",
     "Storage",
+    "StorageError",
     "MemoryStorage",
     "FileStorage",
     "Transport",

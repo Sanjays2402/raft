@@ -69,3 +69,35 @@ class TestFileStorageDurability(unittest.TestCase):
             term, voted_for, entries = FileStorage(path).load()
             self.assertEqual((term, voted_for), (3, None))
             self.assertEqual([e.command for e in entries], ["x"])
+
+
+class TestFileStorageCorruption(unittest.TestCase):
+    def _load_raw(self, raw):
+        import json as _json
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "n1.json")
+        with open(path, "w") as f:
+            f.write(raw if isinstance(raw, str) else _json.dumps(raw))
+        return FileStorage(path).load()
+
+    def test_corrupt_json_raises_storage_error(self):
+        from raft.storage import StorageError
+        with self.assertRaises(StorageError):
+            self._load_raw("{not json")
+
+    def test_negative_term_raises(self):
+        from raft.storage import StorageError
+        with self.assertRaises(StorageError):
+            self._load_raw({"current_term": -1, "voted_for": None, "log": []})
+
+    def test_decreasing_log_terms_raise(self):
+        from raft.storage import StorageError
+        with self.assertRaises(StorageError):
+            self._load_raw({"current_term": 3, "voted_for": None, "log": [
+                {"term": 2, "command": "a"}, {"term": 1, "command": "b"}]})
+
+    def test_log_term_above_current_term_raises(self):
+        from raft.storage import StorageError
+        with self.assertRaises(StorageError):
+            self._load_raw({"current_term": 1, "voted_for": None, "log": [
+                {"term": 2, "command": "a"}]})

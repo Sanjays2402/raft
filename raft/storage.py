@@ -15,6 +15,14 @@ from typing import Any, List, Optional, Tuple
 from .log import LogEntry
 
 
+class StorageError(Exception):
+    """Persistent state exists but is corrupt or invalid.
+
+    Raised instead of silently starting from empty state, which in Raft
+    could mean double-voting in a term the node already voted in.
+    """
+
+
 class Storage(ABC):
     @abstractmethod
     def load(self) -> Tuple[int, Optional[str], List[LogEntry]]:
@@ -57,10 +65,36 @@ class FileStorage(Storage):
     def load(self) -> Tuple[int, Optional[str], List[LogEntry]]:
         if not os.path.exists(self.path):
             return 0, None, []
-        with open(self.path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        entries = [LogEntry.from_dict(d) for d in data.get("log", [])]
-        return data.get("current_term", 0), data.get("voted_for"), entries
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise StorageError(f"cannot read persistent state {self.path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise StorageError(f"persistent state {self.path} is not a JSON object")
+        term = data.get("current_term", 0)
+        voted_for = data.get("voted_for")
+        raw_log = data.get("log", [])
+        if isinstance(term, bool) or not isinstance(term, int) or term < 0:
+            raise StorageError(f"invalid current_term in {self.path}: {term!r}")
+        if voted_for is not None and not isinstance(voted_for, str):
+            raise StorageError(f"invalid voted_for in {self.path}: {voted_for!r}")
+        if not isinstance(raw_log, list):
+            raise StorageError(f"invalid log in {self.path}: not a list")
+        try:
+            entries = [LogEntry.from_dict(d) for d in raw_log]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise StorageError(f"invalid log entry in {self.path}: {exc}") from exc
+        for prev, cur in zip(entries, entries[1:]):
+            if cur.term < prev.term:
+                raise StorageError(
+                    f"log terms decrease in {self.path}: {prev.term} then {cur.term}"
+                )
+        if entries and entries[-1].term > term:
+            raise StorageError(
+                f"log term {entries[-1].term} exceeds current_term {term} in {self.path}"
+            )
+        return term, voted_for, entries
 
     def save(
         self, current_term: int, voted_for: Optional[str], entries: List[LogEntry]
