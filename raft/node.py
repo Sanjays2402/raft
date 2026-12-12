@@ -190,6 +190,9 @@ class RaftNode:
     # Internals
     # ------------------------------------------------------------------
 
+    def _is_peer(self, node_id: Any) -> bool:
+        return node_id in self.peers
+
     def _majority(self) -> int:
         return (len(self.peers) + 1) // 2 + 1
 
@@ -327,6 +330,10 @@ class RaftNode:
     def _on_request_vote(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         if msg.get("pre_vote"):
             return self._on_pre_vote(msg)
+        if not self._is_peer(msg.get("from")) or msg.get("candidate_id") != msg.get("from"):
+            return request_vote_response(
+                sender=self.id, term=self.current_term, vote_granted=False
+            )
         term = msg["term"]
         if term > self.current_term:
             self._become_follower(term)
@@ -349,6 +356,11 @@ class RaftNode:
         # Grant only if we have not heard from a leader within the minimum
         # election timeout, so a live leader is never displaced by a PreVote.
         # Nothing here mutates term or voted_for.
+        if not self._is_peer(msg.get("from")) or msg.get("candidate_id") != msg.get("from"):
+            return request_vote_response(
+                sender=self.id, term=self.current_term,
+                vote_granted=False, pre_vote=True,
+            )
         heard_recently = (
             self.clock() - self._last_leader_contact < self.election_timeout[0]
         )
@@ -366,6 +378,8 @@ class RaftNode:
         )
 
     def _on_request_vote_response(self, msg: Dict[str, Any]) -> None:
+        if not self._is_peer(msg.get("from")):
+            return
         if msg["term"] > self.current_term:
             self._become_follower(msg["term"])
             return
@@ -383,6 +397,11 @@ class RaftNode:
                 self._become_leader()
 
     def _on_append_entries(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        if not self._is_peer(msg.get("from")) or msg.get("leader_id") != msg.get("from"):
+            return append_entries_response(
+                sender=self.id, term=self.current_term, success=False,
+                last_log_index=self.log.last_index(),
+            )
         term = msg["term"]
         if term > self.current_term:
             self._become_follower(term)
@@ -464,9 +483,13 @@ class RaftNode:
         # not refuse it because they recently heard from the old leader.
         if msg["term"] != self.current_term or self.state == LEADER:
             return
+        if not self._is_peer(msg.get("from")) or msg.get("from") != self.leader_id:
+            return
         self._start_real_election()
 
     def _on_append_entries_response(self, msg: Dict[str, Any]) -> None:
+        if not self._is_peer(msg.get("from")):
+            return
         if msg["term"] > self.current_term:
             self._become_follower(msg["term"])
             return
