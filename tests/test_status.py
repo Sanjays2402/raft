@@ -36,3 +36,19 @@ class TestStatus(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStatusMetrics(unittest.TestCase):
+    def test_status_reports_vote_lag_and_metrics(self):
+        cluster = Cluster(["n1", "n2", "n3"])
+        cluster.run_until(lambda: len(cluster.leaders()) == 1)
+        leader = cluster.leader()
+        leader.submit({"op": "set", "key": "a", "value": 1})
+        cluster.run_until(lambda: leader.commit_index >= 1)
+        status = leader.status()
+        self.assertEqual(status["voted_for"], leader.id)
+        self.assertEqual(status["applied_lag"], 0)
+        self.assertGreaterEqual(status["metrics"]["elections_started"], 1)
+        self.assertEqual(status["metrics"]["entries_submitted"], 1)
+        self.assertEqual(status["metrics"]["entries_applied"], 1)
+        self.assertGreater(status["metrics"]["append_entries_sent"], 0)

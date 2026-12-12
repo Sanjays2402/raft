@@ -118,6 +118,16 @@ class RaftNode:
         self._transfer_deadline: float = 0.0
         self._leader_since: float = 0.0
         self._peer_ack_at: Dict[str, float] = {}
+        self._metrics: Dict[str, int] = {
+            "elections_started": 0,
+            "pre_votes_started": 0,
+            "votes_granted": 0,
+            "append_entries_sent": 0,
+            "append_entries_received": 0,
+            "entries_submitted": 0,
+            "entries_applied": 0,
+            "leader_lease_stepdowns": 0,
+        }
 
         now = self.clock()
         self._election_deadline = now + self._random_timeout()
@@ -132,6 +142,7 @@ class RaftNode:
         now = self.clock()
         if self.state == LEADER:
             if self.peers and self._lease_expired(now):
+                self._metrics["leader_lease_stepdowns"] += 1
                 # Partitioned away from a majority: a new leader may
                 # already exist. Step down rather than keep accepting
                 # submits that can never commit.
@@ -209,6 +220,9 @@ class RaftNode:
             "last_log_term": self.log.last_term(),
             "pre_vote": self.pre_vote,
             "transfer_target": self._transfer_target,
+            "voted_for": self.voted_for,
+            "applied_lag": self.commit_index - self.last_applied,
+            "metrics": dict(self._metrics),
             "next_index": dict(self._next_index) if self.state == LEADER else {},
             "match_index": dict(self._match_index) if self.state == LEADER else {},
         }
@@ -248,6 +262,7 @@ class RaftNode:
         except (TypeError, ValueError) as exc:
             raise ValueError(f"command is not JSON-serializable: {exc}") from exc
         entry = LogEntry(term=self.current_term, command=command)
+        self._metrics["entries_submitted"] += 1
         self.log.append(entry)
         self._persist()
         # A single-node cluster is its own majority, so the entry commits
@@ -306,6 +321,7 @@ class RaftNode:
             self._start_real_election()
 
     def _start_pre_vote(self) -> None:
+        self._metrics["pre_votes_started"] += 1
         # PreVote leaves term and voted_for alone, so a node cut off from the
         # cluster cannot inflate its term and depose a healthy leader later.
         self.state = PRE_CANDIDATE
@@ -327,6 +343,7 @@ class RaftNode:
             self.transport.send(peer, msg)
 
     def _start_real_election(self) -> None:
+        self._metrics["elections_started"] += 1
         self.current_term += 1
         self.voted_for = self.id
         self._persist()
@@ -392,6 +409,7 @@ class RaftNode:
             ],
             leader_commit=self.commit_index,
         )
+        self._metrics["append_entries_sent"] += 1
         self.transport.send(peer, msg)
 
     def _advance_commit_index(self) -> None:
@@ -419,6 +437,7 @@ class RaftNode:
                 # skipped forever. apply_fn must therefore tolerate being
                 # called again for the same index after a failure.
                 self.apply_fn(index, entry.command)
+                self._metrics["entries_applied"] += 1
             self.last_applied = index
 
     # -- RPC handlers -------------------------------------------------
@@ -441,6 +460,7 @@ class RaftNode:
             )
             if (self.voted_for is None or self.voted_for == candidate) and log_ok:
                 granted = True
+                self._metrics["votes_granted"] += 1
                 self.voted_for = candidate
                 self._persist()
                 self._reset_election_deadline()
@@ -516,6 +536,7 @@ class RaftNode:
                 success=False,
                 last_log_index=self.log.last_index(),
             )
+        self._metrics["append_entries_received"] += 1
         # Valid contact from the current leader: stay follower.
         self.state = FOLLOWER
         self.leader_id = msg["leader_id"]
