@@ -76,6 +76,12 @@ class LocalTransport(Transport):
         return len(self._queue)
 
 
+# Upper bound on one RPC frame. Without it, a peer (or anything that can
+# reach the port) can announce a 4 GiB frame and make the reader buffer
+# unboundedly while waiting for bytes that never arrive.
+MAX_FRAME_BYTES = 16 * 1024 * 1024
+
+
 def _frame(payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + payload
 
@@ -88,6 +94,8 @@ def _read_frame(conn: socket.socket) -> Optional[bytes]:
             return None
         header += chunk
     (length,) = struct.unpack(">I", header)
+    if length > MAX_FRAME_BYTES:
+        return None
     payload = b""
     while len(payload) < length:
         chunk = conn.recv(length - len(payload))
@@ -200,8 +208,18 @@ class TcpTransport(Transport):
                 payload = _read_frame(conn.sock)
                 if payload is None:
                     return
-                message = json.loads(payload.decode("utf-8"))
-                response = self._handler(message) if self._handler else None
+                try:
+                    message = json.loads(payload.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    return  # malformed frame: drop the connection, keep serving
+                if not isinstance(message, dict):
+                    return
+                try:
+                    response = self._handler(message) if self._handler else None
+                except Exception:
+                    # A handler bug must not kill the connection silently
+                    # for every later message; drop this one and continue.
+                    continue
                 if response is not None:
                     conn.send_frame(json.dumps(response).encode("utf-8"))
         except OSError:
