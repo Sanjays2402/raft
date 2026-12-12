@@ -474,8 +474,14 @@ class RaftNode:
             return
         peer = msg["from"]
         if msg["success"]:
-            self._match_index[peer] = msg["last_log_index"]
-            self._next_index[peer] = msg["last_log_index"] + 1
+            # Responses can arrive out of order or describe a follower log
+            # longer than ours (stale suffix). Match index is a high-water
+            # mark: never let it regress, and never credit a follower with
+            # entries beyond our own log.
+            matched = min(msg["last_log_index"], self.log.last_index())
+            if matched > self._match_index.get(peer, 0):
+                self._match_index[peer] = matched
+            self._next_index[peer] = self._match_index[peer] + 1
             self._advance_commit_index()
             self._maybe_send_timeout_now()
         else:
