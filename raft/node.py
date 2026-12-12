@@ -178,6 +178,10 @@ class RaftNode:
         entry = LogEntry(term=self.current_term, command=command)
         self.log.append(entry)
         self._persist()
+        # A single-node cluster is its own majority, so the entry commits
+        # immediately. In larger clusters this is a no-op until followers
+        # acknowledge, because _advance_commit_index counts replicas.
+        self._advance_commit_index()
         for peer in self.peers:
             self._replicate_to(peer)
         return self.log.last_index()
