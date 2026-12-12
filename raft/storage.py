@@ -6,6 +6,7 @@ Raft requires three pieces of state to survive a crash: ``current_term``,
 only needs to make a single ``save()`` call durable.
 """
 
+import copy
 import json
 import os
 from abc import ABC, abstractmethod
@@ -35,14 +36,16 @@ class MemoryStorage(Storage):
         self._entries: List[LogEntry] = []
 
     def load(self) -> Tuple[int, Optional[str], List[LogEntry]]:
-        return self._term, self._voted_for, list(self._entries)
+        # Deep-copy so callers mutating a loaded entry or command cannot
+        # rewrite the stored persistent state behind the node's back.
+        return self._term, self._voted_for, copy.deepcopy(self._entries)
 
     def save(
         self, current_term: int, voted_for: Optional[str], entries: List[LogEntry]
     ) -> None:
         self._term = current_term
         self._voted_for = voted_for
-        self._entries = list(entries)
+        self._entries = copy.deepcopy(list(entries))
 
 
 class FileStorage(Storage):

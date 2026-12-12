@@ -34,3 +34,23 @@ class TestStorage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMemoryStorageIsolation(unittest.TestCase):
+    def test_mutating_saved_entries_does_not_corrupt_storage(self):
+        storage = MemoryStorage()
+        entry = LogEntry(term=1, command={"op": "set", "value": 1})
+        storage.save(1, "n1", [entry])
+        entry.command["value"] = 999
+        entry.term = 7
+        _, _, loaded = storage.load()
+        self.assertEqual(loaded[0].term, 1)
+        self.assertEqual(loaded[0].command["value"], 1)
+
+    def test_mutating_loaded_entries_does_not_corrupt_storage(self):
+        storage = MemoryStorage()
+        storage.save(1, "n1", [LogEntry(term=1, command={"value": 1})])
+        _, _, loaded = storage.load()
+        loaded[0].command["value"] = 999
+        _, _, reloaded = storage.load()
+        self.assertEqual(reloaded[0].command["value"], 1)
