@@ -31,10 +31,45 @@ def parse_peers(spec: str) -> Dict[str, Tuple[str, int]]:
         item = item.strip()
         if not item:
             continue
+        if "=" not in item:
+            raise ValueError(f"peer entry {item!r} is not in id=host:port form")
         node_id, address = item.split("=", 1)
-        host, port = address.rsplit(":", 1)
-        peers[node_id.strip()] = (host.strip(), int(port))
+        node_id = node_id.strip()
+        if not node_id:
+            raise ValueError(f"peer entry {item!r} has an empty id")
+        if node_id in peers:
+            raise ValueError(f"duplicate peer id: {node_id!r}")
+        if ":" not in address:
+            raise ValueError(f"peer {node_id!r} address {address!r} has no port")
+        host, port_text = address.rsplit(":", 1)
+        host = host.strip()
+        if not host:
+            raise ValueError(f"peer {node_id!r} has an empty host")
+        try:
+            port = int(port_text)
+        except ValueError:
+            raise ValueError(
+                f"peer {node_id!r} port {port_text!r} is not a number"
+            ) from None
+        if not (1 <= port <= 65535):
+            raise ValueError(f"peer {node_id!r} port {port} is out of range")
+        peers[node_id] = (host, port)
     return peers
+
+
+def apply_command(state: Dict[str, Any], command: Any) -> bool:
+    """Apply one committed command to the demo key-value state.
+
+    Returns True if the command was a well-formed set. Malformed commands
+    are ignored rather than raising: apply runs on the tick/reader path,
+    and one bad entry must not kill the node for every later entry.
+    """
+    if not isinstance(command, dict) or command.get("op") != "set":
+        return False
+    if "key" not in command or "value" not in command:
+        return False
+    state[command["key"]] = command["value"]
+    return True
 
 
 def main() -> None:
@@ -58,11 +93,12 @@ def main() -> None:
     args = parser.parse_args()
 
     peers = parse_peers(args.peers)
+    if args.id in peers:
+        parser.error(f"--peers must not contain this node's own id {args.id!r}")
     state: Dict[str, Any] = {}
 
     def apply(index: int, command: Any) -> None:
-        if isinstance(command, dict) and command.get("op") == "set":
-            state[command["key"]] = command["value"]
+        if apply_command(state, command):
             print(f"[{args.id}] applied #{index}: {command['key']}={command['value']!r}")
 
     storage = FileStorage(os.path.join(args.data_dir, f"{args.id}.json"))
