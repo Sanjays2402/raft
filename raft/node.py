@@ -433,7 +433,13 @@ class RaftNode:
         self._persist()
 
         if msg["leader_commit"] > self.commit_index:
-            self.commit_index = min(msg["leader_commit"], self.log.last_index())
+            # Paper, AppendEntries receiver rule 5: never commit past the
+            # last entry this RPC actually carried. Our log may be longer
+            # than the leader's prefix (a stale uncommitted suffix), and
+            # committing into that suffix would apply entries the leader
+            # never committed.
+            last_new_index = prev_index + len(msg["entries"])
+            self.commit_index = min(msg["leader_commit"], last_new_index)
             self._apply_committed()
         return append_entries_response(
             sender=self.id,
