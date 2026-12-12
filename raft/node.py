@@ -147,7 +147,38 @@ class RaftNode:
             self._start_election()
 
     def handle_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Process one inbound RPC. Returns a response dict, if any."""
+        """Process one inbound RPC. Returns a response dict, if any.
+
+        Malformed messages (not a dict, missing or mistyped fields) are
+        dropped instead of raising: they arrive from the network, and one
+        bad frame must not crash the host's tick/reader loop.
+        """
+        if not isinstance(msg, dict):
+            return None
+        required = {
+            "request_vote": ("from", "term", "candidate_id",
+                             "last_log_index", "last_log_term"),
+            "append_entries": ("from", "term", "leader_id", "prev_log_index",
+                               "prev_log_term", "entries", "leader_commit"),
+            "request_vote_response": ("from", "term", "vote_granted"),
+            "append_entries_response": ("from", "term", "success",
+                                        "last_log_index"),
+            "timeout_now": ("from", "term"),
+        }
+        fields = required.get(msg.get("type"))
+        if fields is None:
+            return None
+        if any(field not in msg for field in fields):
+            return None
+        int_fields = ("term", "last_log_index", "last_log_term",
+                      "prev_log_index", "prev_log_term", "leader_commit")
+        for field in int_fields:
+            if field in msg and (isinstance(msg[field], bool)
+                                 or not isinstance(msg[field], int)
+                                 or msg[field] < 0):
+                return None
+        if msg.get("type") == "append_entries" and not isinstance(msg["entries"], list):
+            return None
         msg_type = msg.get("type")
         if msg_type == "request_vote":
             return self._on_request_vote(msg)
