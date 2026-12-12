@@ -112,6 +112,8 @@ class RaftNode:
         self._last_leader_contact: float = float("-inf")
         self._transfer_target: Optional[str] = None
         self._transfer_deadline: float = 0.0
+        self._leader_since: float = 0.0
+        self._peer_ack_at: Dict[str, float] = {}
 
         now = self.clock()
         self._election_deadline = now + self._random_timeout()
@@ -125,6 +127,12 @@ class RaftNode:
         """Advance timers. Call frequently (e.g. every 5-10 ms)."""
         now = self.clock()
         if self.state == LEADER:
+            if self.peers and self._lease_expired(now):
+                # Partitioned away from a majority: a new leader may
+                # already exist. Step down rather than keep accepting
+                # submits that can never commit.
+                self._become_follower(self.current_term)
+                return
             if self._transfer_target is not None and now >= self._transfer_deadline:
                 self._transfer_target = None  # target never caught up; give up
             if now >= self._heartbeat_deadline:
@@ -305,8 +313,23 @@ class RaftNode:
         for peer in self.peers:
             self.transport.send(peer, msg)
 
+    def _lease_expired(self, now: float) -> bool:
+        # Grace period after election, then require acknowledgements from
+        # enough peers to form a majority within one max election timeout.
+        if now - self._leader_since < self.election_timeout[1]:
+            return False
+        needed = self._majority() - 1  # peers, excluding self
+        recent = sum(
+            1 for peer in self.peers
+            if now - self._peer_ack_at.get(peer, float("-inf"))
+            < self.election_timeout[1]
+        )
+        return recent < needed
+
     def _become_leader(self) -> None:
         self.state = LEADER
+        self._leader_since = self.clock()
+        self._peer_ack_at = {}
         self.leader_id = self.id
         self._votes_received.clear()
         last = self.log.last_index()
@@ -547,6 +570,7 @@ class RaftNode:
         if self.state != LEADER or msg["term"] != self.current_term:
             return
         peer = msg["from"]
+        self._peer_ack_at[peer] = self.clock()
         if msg["success"]:
             # Responses can arrive out of order or describe a follower log
             # longer than ours (stale suffix). Match index is a high-water

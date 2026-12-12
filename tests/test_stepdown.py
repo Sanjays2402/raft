@@ -68,3 +68,24 @@ class TestStepDown(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLeaderLease(unittest.TestCase):
+    def test_partitioned_leader_steps_down_without_majority(self):
+        cluster = Cluster(["n1", "n2", "n3"])
+        cluster.run_until(lambda: len(cluster.leaders()) == 1)
+        leader = cluster.leader()
+        cluster.transport.partition(leader.id)
+        # No higher-term contact reaches it; the lease alone must demote it
+        # so clients stop submitting to a leader that cannot commit.
+        stepped = cluster.run_until(lambda: leader.state == FOLLOWER, timeout=5)
+        self.assertTrue(stepped)
+
+    def test_connected_leader_keeps_lease(self):
+        cluster = Cluster(["n1", "n2", "n3"])
+        cluster.run_until(lambda: len(cluster.leaders()) == 1)
+        leader = cluster.leader()
+        for _ in range(400):
+            cluster.step()
+        self.assertEqual(leader.state, LEADER)
+        self.assertEqual(len(cluster.leaders()), 1)
