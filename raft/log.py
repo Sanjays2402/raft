@@ -14,6 +14,12 @@ class LogEntry:
     term: int
     command: Any
 
+    def __post_init__(self) -> None:
+        if isinstance(self.term, bool) or not isinstance(self.term, int):
+            raise ValueError("log entry term must be an integer")
+        if self.term < 0:
+            raise ValueError("log entry term must not be negative")
+
     def to_dict(self) -> Dict[str, Any]:
         return {"term": self.term, "command": self.command}
 
@@ -46,10 +52,16 @@ class Log:
 
     def truncate_from(self, index: int) -> None:
         """Delete every entry at 1-based ``index`` and beyond."""
+        if index < 1:
+            # Index 0 is the sentinel. del entries[-1:] would silently
+            # delete only the last entry, corrupting the log.
+            raise ValueError("truncate_from index must be at least 1")
         del self._entries[index - 1 :]
 
     def entries_from(self, index: int) -> List[LogEntry]:
         """Return entries from 1-based ``index`` to the end of the log."""
+        if index < 1:
+            raise ValueError("entries_from index must be at least 1")
         return list(self._entries[index - 1 :])
 
     def last_index(self) -> int:
