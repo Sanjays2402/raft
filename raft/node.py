@@ -64,8 +64,28 @@ class RaftNode:
         rng: Optional[random.Random] = None,
         pre_vote: bool = True,
     ) -> None:
+        if not isinstance(node_id, str) or not node_id:
+            raise ValueError("node_id must be a non-empty string")
+        peers = list(peer_ids)
+        if node_id in peers:
+            raise ValueError("peer_ids must not contain the node's own id")
+        if len(set(peers)) != len(peers):
+            raise ValueError("peer_ids must not contain duplicates")
+        if any(not isinstance(peer, str) or not peer for peer in peers):
+            raise ValueError("peer_ids must be non-empty strings")
+        low, high = election_timeout
+        if not (0 < low <= high):
+            raise ValueError("election_timeout must satisfy 0 < low <= high")
+        if heartbeat_interval <= 0:
+            raise ValueError("heartbeat_interval must be positive")
+        if heartbeat_interval >= low:
+            # Heartbeats slower than the shortest election timeout make
+            # followers time out between heartbeats and churn leadership.
+            raise ValueError(
+                "heartbeat_interval must be below the minimum election timeout"
+            )
         self.id = node_id
-        self.peers = list(peer_ids)
+        self.peers = peers
         self.storage = storage
         self.transport = transport
         self.apply_fn = apply_fn or (lambda index, command: None)
