@@ -5,6 +5,7 @@ A transport only needs one method, ``send(target_id, message)``, where
 handler callable registered by the host.
 """
 
+import copy
 import json
 import socket
 import struct
@@ -40,6 +41,13 @@ class LocalTransport(Transport):
     def register(self, node_id: str, handler: Handler) -> None:
         self._handlers[node_id] = handler
 
+    def unregister(self, node_id: str) -> None:
+        """Remove a handler and drop its queued inbound messages."""
+        self._handlers.pop(node_id, None)
+        self._queue = deque(
+            (t, m) for t, m in self._queue if t != node_id
+        )
+
     def partition(self, node_id: str) -> None:
         """Drop every message to or from ``node_id``."""
         self._isolated.add(node_id)
@@ -55,7 +63,10 @@ class LocalTransport(Transport):
     def send(self, target_id: str, message: Dict[str, Any]) -> None:
         if self._dropped(message.get("from"), target_id):
             return
-        self._queue.append((target_id, message))
+        # Copy on send and on delivery, like a real wire would serialize:
+        # a sender mutating its dict afterwards (or a handler mutating the
+        # received one) must not rewrite messages still in flight.
+        self._queue.append((target_id, copy.deepcopy(message)))
 
     def drain(self) -> None:
         while self._queue:
@@ -65,7 +76,7 @@ class LocalTransport(Transport):
             handler = self._handlers.get(target_id)
             if handler is None:
                 continue
-            response = handler(message)
+            response = handler(copy.deepcopy(message))
             if response is not None:
                 sender = message.get("from")
                 if sender is not None and not self._dropped(target_id, sender):
