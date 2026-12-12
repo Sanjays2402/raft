@@ -63,6 +63,7 @@ class RaftNode:
         clock: Optional[Callable[[], float]] = None,
         rng: Optional[random.Random] = None,
         pre_vote: bool = True,
+        max_entries_per_rpc: int = 100,
     ) -> None:
         if not isinstance(node_id, str) or not node_id:
             raise ValueError("node_id must be a non-empty string")
@@ -78,6 +79,8 @@ class RaftNode:
             raise ValueError("election_timeout must satisfy 0 < low <= high")
         if heartbeat_interval <= 0:
             raise ValueError("heartbeat_interval must be positive")
+        if max_entries_per_rpc < 1:
+            raise ValueError("max_entries_per_rpc must be at least 1")
         if heartbeat_interval >= low:
             # Heartbeats slower than the shortest election timeout make
             # followers time out between heartbeats and churn leadership.
@@ -94,6 +97,7 @@ class RaftNode:
         self.clock = clock or time.monotonic
         self.rng = rng or random.Random()
         self.pre_vote = pre_vote
+        self.max_entries_per_rpc = max_entries_per_rpc
 
         # Persistent state (survives crashes via storage).
         term, voted_for, entries = storage.load()
@@ -351,7 +355,10 @@ class RaftNode:
             leader_id=self.id,
             prev_log_index=prev_index,
             prev_log_term=self.log.term_at(prev_index),
-            entries=[e.to_dict() for e in self.log.entries_from(next_idx)],
+            entries=[
+                e.to_dict()
+                for e in self.log.entries_from(next_idx)[: self.max_entries_per_rpc]
+            ],
             leader_commit=self.commit_index,
         )
         self.transport.send(peer, msg)
@@ -582,6 +589,10 @@ class RaftNode:
             self._next_index[peer] = self._match_index[peer] + 1
             self._advance_commit_index()
             self._maybe_send_timeout_now()
+            if self._match_index.get(peer, 0) < self.log.last_index():
+                # More entries than fit in one RPC: send the next batch
+                # immediately instead of waiting for the next heartbeat.
+                self._replicate_to(peer)
         else:
             # Use the follower's conflict hint to jump next_index straight
             # to the likely match point. If we have entries of the
