@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](raft/)
-[![Tests](https://img.shields.io/badge/tests-22%20passing-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-69%20passing-brightgreen.svg)](tests/)
 
 ## Why Raft, and why this one
 
@@ -18,6 +18,8 @@ Most Raft code out there is either a toy that skips the safety rules or a framew
 - **Log replication** with consistency checks, `next_index` backoff, and ordered commit
 - **PreVote** (on by default): a partitioned node can't inflate its term and depose a healthy leader when it rejoins
 - **Leadership transfer**: hand leadership to a caught-up follower without waiting for a timeout
+- **Leader lease**: a leader cut off from a majority steps down instead of accepting writes it cannot commit
+- **Fast log backoff**: AppendEntries conflict hints jump `next_index` to the match point in one round trip, and batches are capped with immediate continuation
 - **Persistent state**: `current_term`, `voted_for`, and the log survive restarts via atomic file writes
 - **Deterministic testing**: time and randomness are injected, so whole clusters run on a virtual clock
 - **Pluggable transports**: in-process delivery for tests, JSON-over-TCP for real nodes
