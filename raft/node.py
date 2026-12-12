@@ -320,10 +320,16 @@ class RaftNode:
 
     def _apply_committed(self) -> None:
         while self.last_applied < self.commit_index:
-            self.last_applied += 1
-            entry = self.log.get(self.last_applied)
+            index = self.last_applied + 1
+            entry = self.log.get(index)
             if entry is not None:
-                self.apply_fn(self.last_applied, entry.command)
+                # Advance last_applied only after apply_fn succeeds. If it
+                # raises, the entry stays pending and is retried on the
+                # next commit advancement instead of being silently
+                # skipped forever. apply_fn must therefore tolerate being
+                # called again for the same index after a failure.
+                self.apply_fn(index, entry.command)
+            self.last_applied = index
 
     # -- RPC handlers -------------------------------------------------
 
