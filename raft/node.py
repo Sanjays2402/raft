@@ -11,6 +11,7 @@ Committed log entries are handed to ``apply_fn(index, command)`` in log
 order. The node knows nothing about what commands mean.
 """
 
+import json
 import random
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -175,6 +176,14 @@ class RaftNode:
             raise NotLeaderError(self.leader_id)
         if self._transfer_target is not None:
             raise TransferInProgressError(self._transfer_target)
+        # Commands cross the TCP transport and file storage as JSON.
+        # Reject anything unserializable now, before it enters the log:
+        # appending first would poison the log with an entry that can
+        # never be persisted or replicated.
+        try:
+            json.dumps(command)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"command is not JSON-serializable: {exc}") from exc
         entry = LogEntry(term=self.current_term, command=command)
         self.log.append(entry)
         self._persist()
