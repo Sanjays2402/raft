@@ -70,7 +70,9 @@ class FileStorage(Storage):
             "voted_for": voted_for,
             "log": [e.to_dict() for e in entries],
         }
-        tmp = self.path + ".tmp"
+        # Unique temp name: a fixed ".tmp" path lets two processes (or a
+        # crashed earlier save) clobber each other's in-flight write.
+        tmp = f"{self.path}.{os.getpid()}.tmp"
         directory = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(directory, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
@@ -78,3 +80,10 @@ class FileStorage(Storage):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, self.path)
+        # Fsync the directory so the rename itself survives a power loss;
+        # without this the file contents are durable but the name may not be.
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)

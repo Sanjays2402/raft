@@ -54,3 +54,18 @@ class TestMemoryStorageIsolation(unittest.TestCase):
         loaded[0].command["value"] = 999
         _, _, reloaded = storage.load()
         self.assertEqual(reloaded[0].command["value"], 1)
+
+
+class TestFileStorageDurability(unittest.TestCase):
+    def test_save_leaves_no_temp_files_and_reloads(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "n1.json")
+            storage = FileStorage(path)
+            storage.save(2, "n2", [LogEntry(term=2, command="x")])
+            storage.save(3, None, [LogEntry(term=2, command="x")])
+            leftovers = [n for n in os.listdir(os.path.dirname(path))
+                         if n.endswith(".tmp")]
+            self.assertEqual(leftovers, [])
+            term, voted_for, entries = FileStorage(path).load()
+            self.assertEqual((term, voted_for), (3, None))
+            self.assertEqual([e.command for e in entries], ["x"])
