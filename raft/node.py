@@ -289,6 +289,35 @@ class RaftNode:
             self._replicate_to(peer)
         return self.log.last_index()
 
+    def submit_many(self, commands: List[Any]) -> List[int]:
+        """Append several commands with one persist and one replication round.
+
+        All commands are validated before any is appended, so a bad item
+        rejects the whole batch instead of leaving a partial prefix in the
+        log. Returns the log index of each command.
+        """
+        if self.state != LEADER:
+            raise NotLeaderError(self.leader_id)
+        if self._transfer_target is not None:
+            raise TransferInProgressError(self._transfer_target)
+        for command in commands:
+            try:
+                json.dumps(command)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"command is not JSON-serializable: {exc}") from exc
+        indexes = []
+        for command in commands:
+            self.log.append(LogEntry(term=self.current_term, command=command))
+            self._metrics["entries_submitted"] += 1
+            indexes.append(self.log.last_index())
+        if indexes:
+            self._persist()
+            self._advance_commit_index()
+            for peer in self.peers:
+                self._replicate_to(peer)
+        return indexes
+
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
