@@ -128,6 +128,11 @@ class _Conn:
             self.sock.sendall(_frame(payload))
 
     def close(self) -> None:
+        # Wake any reader or sender blocked on this socket before joining.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             self.sock.close()
         except OSError:
@@ -143,7 +148,9 @@ class TcpTransport(Transport):
     socket. A node dials each peer lazily on first send; the peer's listener
     accepts it, so under normal operation each pair ends up with two
     connections and delivery works even if only one side has dialed.
-    Duplicate deliveries are harmless: Raft RPCs are idempotent.
+    A sender per peer keeps connection attempts and slow writes off the
+    caller's thread. Delivery is best effort: a full queue drops its oldest
+    frame, and a failed connection discards the backlog. Raft retries RPCs.
     """
 
     def __init__(
@@ -161,6 +168,9 @@ class TcpTransport(Transport):
         self._outbound: Dict[str, _Conn] = {}
         self._inbound: Set[_Conn] = set()
         self._lock = threading.Lock()
+        self._ready = threading.Condition(self._lock)
+        self._pending: Dict[str, deque] = {}
+        self._senders: Dict[str, threading.Thread] = {}
         self._started = False
         self._closed = False
         self._server: Optional[socket.socket] = None
@@ -180,7 +190,11 @@ class TcpTransport(Transport):
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind((self.host, self.port))
         server.listen(16)
-        self._server = server
+        with self._lock:
+            if self._closed:
+                server.close()
+                return
+            self._server = server
         while not self._closed:
             try:
                 sock, _ = server.accept()
@@ -188,24 +202,33 @@ class TcpTransport(Transport):
                 return  # listener closed by close()
             conn = _Conn(sock)
             with self._lock:
+                if self._closed:
+                    conn.close()
+                    return
                 self._inbound.add(conn)
             self._spawn_reader(conn)
 
     def close(self) -> None:
         """Stop listening and close every connection. Idempotent."""
-        self._closed = True
-        if self._server is not None:
-            try:
-                self._server.close()
-            except OSError:
-                pass
-            self._server = None
-        with self._lock:
+        with self._ready:
+            self._closed = True
+            self._ready.notify_all()
+            server, self._server = self._server, None
             conns = list(self._outbound.values()) + list(self._inbound)
             self._outbound.clear()
             self._inbound.clear()
+            for pending in self._pending.values():
+                pending.clear()
+        if server is not None:
+            try:
+                server.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            server.close()
         for conn in conns:
             conn.close()
+        for thread in self._senders.values():
+            thread.join()
 
     def _spawn_reader(self, conn: _Conn) -> None:
         thread = threading.Thread(
@@ -255,10 +278,9 @@ class TcpTransport(Transport):
         sock.settimeout(None)
         conn = _Conn(sock)
         with self._lock:
-            existing = self._outbound.get(target_id)
-            if existing is not None:
-                conn.close()  # another thread dialed first; drop the spare
-                return existing
+            if self._closed:
+                conn.close()
+                raise OSError("transport closed while connecting")
             self._outbound[target_id] = conn
         self._spawn_reader(conn)
         return conn
@@ -272,8 +294,35 @@ class TcpTransport(Transport):
     def send(self, target_id: str, message: Dict[str, Any]) -> None:
         if self._closed or target_id not in self.peers or target_id == self.node_id:
             return
-        try:
-            conn = self._get_conn(target_id)
-            conn.send_frame(json.dumps(message).encode("utf-8"))
-        except OSError:
-            self._drop_conn(target_id)
+        payload = json.dumps(message).encode("utf-8")
+        with self._ready:
+            if self._closed:
+                return
+            if target_id not in self._senders:
+                self._pending[target_id] = deque(maxlen=16)
+                thread = threading.Thread(
+                    target=self._send_loop, args=(target_id,), daemon=True,
+                    name=f"raft-send-{target_id}",
+                )
+                self._senders[target_id] = thread
+                thread.start()
+            self._pending[target_id].append(payload)
+            self._ready.notify_all()
+
+    def _send_loop(self, target_id: str) -> None:
+        pending = self._pending[target_id]
+        while True:
+            with self._ready:
+                self._ready.wait_for(lambda: self._closed or pending)
+                if self._closed:
+                    return
+                payload = pending.popleft()
+            try:
+                self._get_conn(target_id).send_frame(payload)
+            except OSError:
+                with self._ready:
+                    pending.clear()
+                self._drop_conn(target_id)
+                # Back off even if fresh heartbeats keep arriving.
+                with self._ready:
+                    self._ready.wait_for(lambda: self._closed, timeout=0.1)
