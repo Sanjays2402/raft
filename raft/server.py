@@ -89,11 +89,12 @@ def apply_command(state: Dict[str, Any], command: Any) -> bool:
 
 def format_status(node_id: str, node: RaftNode) -> str:
     """Render the role from a single state read."""
-    role = node.state
+    status = node.status()
+    role = status["state"]
     extra = " <- LEADER" if role == LEADER else ""
     return (
-        f"[{node_id}] term={node.current_term} state={role.upper()} "
-        f"commit={node.commit_index} log={node.log.last_index()}{extra}"
+        f"[{node_id}] term={status['term']} state={role.upper()} "
+        f"commit={status['commit_index']} log={status['last_log_index']}{extra}"
     )
 
 

@@ -1,6 +1,6 @@
 """Raft consensus node: leader election and log replication.
 
-The node is deliberately decoupled from I/O. It never blocks and never starts
+The node is deliberately decoupled from I/O. It serializes calls but starts no
 threads: the host drives it by calling :meth:`tick` on a schedule and routing
 inbound RPC dicts to :meth:`handle_message`. Outbound RPCs go through the
 injected ``Transport``. Time comes from the injected ``clock`` and randomness
@@ -13,7 +13,9 @@ order. The node knows nothing about what commands mean.
 
 import json
 import random
+import threading
 import time
+from functools import wraps
 from typing import Any, Callable, Dict, List, Optional
 
 from .log import Log, LogEntry
@@ -47,6 +49,16 @@ class TransferInProgressError(Exception):
     def __init__(self, target: str) -> None:
         self.target = target
         super().__init__(f"leadership transfer to {target} in progress")
+
+
+def _serialized(method):
+    """Treat each public call as one step, including persistence and apply_fn."""
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return call
 
 
 class RaftNode:
@@ -87,6 +99,8 @@ class RaftNode:
             raise ValueError(
                 "heartbeat_interval must be below the minimum election timeout"
             )
+        # An apply callback may inspect status() on this same thread.
+        self._lock = threading.RLock()
         self.id = node_id
         self.peers = peers
         self.storage = storage
@@ -137,6 +151,7 @@ class RaftNode:
     # Public API
     # ------------------------------------------------------------------
 
+    @_serialized
     def tick(self) -> None:
         """Advance timers. Call frequently (e.g. every 5-10 ms)."""
         now = self.clock()
@@ -157,6 +172,7 @@ class RaftNode:
         elif now >= self._election_deadline:
             self._start_election()
 
+    @_serialized
     def handle_message(self, msg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Process one inbound RPC. Returns a response dict, if any.
 
@@ -203,6 +219,7 @@ class RaftNode:
             self._on_timeout_now(msg)
         return None
 
+    @_serialized
     def status(self) -> Dict[str, Any]:
         """A JSON-serializable snapshot of this node, for logs and monitoring.
 
@@ -227,6 +244,7 @@ class RaftNode:
             "match_index": dict(self._match_index) if self.state == LEADER else {},
         }
 
+    @_serialized
     def can_serve_read(self) -> bool:
         """Lease-based linearizable read check.
 
@@ -246,6 +264,7 @@ class RaftNode:
             return True
         return not self._lease_expired(self.clock())
 
+    @_serialized
     def transfer_leadership(self, target: str) -> None:
         """Hand leadership to ``target``, a peer that is caught up with the log.
 
@@ -262,6 +281,7 @@ class RaftNode:
         self._transfer_deadline = self.clock() + self.election_timeout[1]
         self._maybe_send_timeout_now()
 
+    @_serialized
     def submit(self, command: Any) -> int:
         """Append a command to the log. Only valid on the leader.
 
@@ -292,6 +312,7 @@ class RaftNode:
             self._replicate_to(peer)
         return self.log.last_index()
 
+    @_serialized
     def submit_many(self, commands: List[Any]) -> List[int]:
         """Append several commands with one persist and one replication round.
 

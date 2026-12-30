@@ -71,6 +71,19 @@ print("committed at index", index)
 
 `submit()` on a follower raises `NotLeaderError` (the exception carries the known leader's id). Commands must be JSON-serializable; they cross the TCP transport and the file storage as JSON.
 
+### Calling a node from multiple threads
+
+Each `RaftNode` serializes its public methods with one lock. A timer can call
+`tick()`, TCP readers can call `handle_message()`, and clients can call
+`submit()` on the same node. Use `status()` for a consistent snapshot.
+The host still owns synchronization for its own application data and for any
+shared transport used across nodes.
+
+`apply_fn` runs under the node lock. Keep it short and avoid submitting more
+commands or waiting for other calls to the same node inside it. If it raises,
+Raft retries the pending entry on the next commit advancement, so callbacks
+must tolerate a retry after a partial failure.
+
 ## Architecture
 
 ```
